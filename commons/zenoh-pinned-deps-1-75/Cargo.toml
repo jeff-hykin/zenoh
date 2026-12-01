@@ -27,6 +27,8 @@ version = { workspace = true }
 maintenance = { status = "actively-developed" }
 
 [dependencies]
+# Newer ahash releases allow getrandom 0.4, whose edition2024 manifest Cargo 1.75 cannot parse.
+ahash = { version = "=0.8.12", default-features = false }
 axum = "=0.8.4"
 axum-core = "=0.5.2"
 base64ct = "=1.6.0"
@@ -77,6 +79,10 @@ toml_writer = "=1.0.2"
 twox-hash = "=1.6.3"
 unescaper = "=0.1.8"
 unzip-n = "=0.1.2"
+# 1.1.0 requires Rust 1.83.
+utf16_iter = "=1.0.5"
+# 1.1.0 requires Rust 1.83.
+utf8_iter = "=1.0.4"
 uuid = "=1.20.0"
 zerofrom = "=0.1.5"
 zeroize = "=1.8.2"
@@ -87,6 +93,7 @@ security-framework = "=3.6.0"
 
 [package.metadata.cargo-machete]
 ignored = [
+  "ahash",
   "axum",
   "axum-core",
   "base64ct",
@@ -135,6 +142,8 @@ ignored = [
   "twox-hash",
   "unescaper",
   "unzip-n",
+  "utf16_iter",
+  "utf8_iter",
   "uuid",
   "zerofrom",
   "zeroize",
