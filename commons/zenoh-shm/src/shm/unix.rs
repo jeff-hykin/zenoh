@@ -19,6 +19,7 @@ use std::{
     num::NonZeroUsize,
     os::fd::{AsRawFd, OwnedFd},
     ptr::NonNull,
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 use advisory_lock::{AdvisoryFileLock, FileLockMode};
@@ -39,11 +40,17 @@ use super::{SegmentCreateError, SegmentID, SegmentOpenError, ShmCreateResult, Sh
 #[path = "unix_race_tests.rs"]
 mod race_tests;
 
+/// Bytes of SHM this process holds locked in RAM (mlock), across every segment it created or attached.
+pub static LOCKED_BYTES: AtomicUsize = AtomicUsize::new(0);
+static MLOCK_FAILURE_WARNED: AtomicBool = AtomicBool::new(false);
+
 pub struct SegmentImpl<ID: SegmentID> {
     lock_fd: OwnedFd,
     len: NonZeroUsize,
     data_ptr: NonNull<c_void>,
     id: ID,
+    // whether mlock succeeded on this mapping (counted in LOCKED_BYTES)
+    locked: bool,
 }
 
 impl<ID: SegmentID> std::fmt::Debug for SegmentImpl<ID> {
@@ -137,7 +144,7 @@ impl<ID: SegmentID> SegmentImpl<ID> {
         };
 
         // map segment into our address space
-        let data_ptr =
+        let (data_ptr, locked) =
             Self::map(id, len, fd, true).map_err(|e| SegmentCreateError::OsError(e as _))?;
 
         Ok(Self {
@@ -145,6 +152,7 @@ impl<ID: SegmentID> SegmentImpl<ID> {
             len,
             data_ptr,
             id,
+            locked,
         })
     }
 
@@ -218,7 +226,7 @@ impl<ID: SegmentID> SegmentImpl<ID> {
         };
 
         // map segment into our address space
-        let data_ptr =
+        let (data_ptr, locked) =
             Self::map(id, len, fd, false).map_err(|e| SegmentOpenError::OsError(e as _))?;
 
         Ok(Self {
@@ -226,6 +234,7 @@ impl<ID: SegmentID> SegmentImpl<ID> {
             len,
             data_ptr,
             id,
+            locked,
         })
     }
 
@@ -315,7 +324,7 @@ impl<ID: SegmentID> SegmentImpl<ID> {
         len: NonZeroUsize,
         fd: &OwnedFd,
         lock_required: bool,
-    ) -> nix::Result<NonNull<c_void>> {
+    ) -> nix::Result<(NonNull<c_void>, bool)> {
         let prot = ProtFlags::PROT_READ | ProtFlags::PROT_WRITE;
         #[cfg(target_os = "linux")]
         let flags = MapFlags::MAP_SHARED | MapFlags::MAP_NORESERVE;
@@ -341,15 +350,21 @@ impl<ID: SegmentID> SegmentImpl<ID> {
                 }
                 return Err(e);
             }
-            tracing::warn!(
-                "mlock() failed for SHM segment {} (len={}): {}; using it unlocked",
-                Self::id_str(id),
-                len,
-                e
-            );
+            if !MLOCK_FAILURE_WARNED.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    "mlock() failed for SHM segment {} (len={}): {}; using it unlocked ({} bytes already locked here; raise RLIMIT_MEMLOCK, e.g. LimitMEMLOCK=, to keep SHM locked; warned once)",
+                    Self::id_str(id),
+                    len,
+                    e,
+                    LOCKED_BYTES.load(Ordering::Relaxed)
+                );
+            }
+            return Ok((ptr, false));
         }
+        let total = LOCKED_BYTES.fetch_add(len.get(), Ordering::Relaxed) + len.get();
+        tracing::debug!("SHM locked bytes in this process: {total}");
 
-        Ok(ptr)
+        Ok((ptr, true))
     }
 
     #[cfg(not(shm_external_lockfile))]
@@ -394,6 +409,9 @@ impl<ID: SegmentID> SegmentImpl<ID> {
 
 impl<ID: SegmentID> Drop for SegmentImpl<ID> {
     fn drop(&mut self) {
+        if self.locked {
+            LOCKED_BYTES.fetch_sub(self.len.get(), Ordering::Relaxed);
+        }
         tracing::trace!("munmap(addr={:p},len={})", self.data_ptr, self.len);
         // SAFETY: data_ptr and len are valid for the mapping.
         if let Err(e) = unsafe { munmap(self.data_ptr, self.len.get()) } {

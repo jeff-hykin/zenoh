@@ -331,6 +331,31 @@ pub fn map_zmsg_to_partner<ShmCfg: PartnerShmConfig>(
     open.close()
 }
 
+/// Samples dropped on receive because their SHM buffer could not be mapped.
+pub static SHM_RX_DROPS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SHM_RX_DROP_WARNED_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Count a sample dropped because its SHM buffer could not be mapped, and warn at most every 5 s with the running total.
+pub fn report_shm_rx_drop(e: &dyn std::fmt::Display) {
+    use std::sync::atomic::Ordering;
+    let drops = SHM_RX_DROPS.fetch_add(1, Ordering::Relaxed) + 1;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let last = SHM_RX_DROP_WARNED_AT.load(Ordering::Relaxed);
+    if now >= last + 5
+        && SHM_RX_DROP_WARNED_AT
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_ok()
+    {
+        tracing::warn!(
+            "Dropped a received sample: its SHM buffer could not be mapped ({e}); {drops} dropped so far, SHM bytes locked here: {}",
+            zenoh_shm::shm::locked_bytes()
+        );
+    }
+}
+
 pub fn map_zmsg_to_shmbuf(
     msg: NetworkMessageMut,
     shmr: &ShmReader,

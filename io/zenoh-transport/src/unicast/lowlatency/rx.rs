@@ -50,7 +50,7 @@ impl TransportUnicastLowlatency {
                     &shm_context.shm_reader,
                     rx_handoff,
                 ) {
-                    tracing::warn!("Dropping received SHM sample: {e}");
+                    crate::common::shm::interop::report_shm_rx_drop(&e);
                     return Ok(());
                 }
             }

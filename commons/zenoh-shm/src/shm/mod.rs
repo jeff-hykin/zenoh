@@ -30,6 +30,14 @@ pub use unix as platform;
 ))]
 compile_error!("shared_memory isnt implemented for this platform...");
 
+/// Bytes of SHM this process holds locked in RAM (mlock), across every segment it created or attached.
+pub fn locked_bytes() -> usize {
+    #[cfg(any(target_os = "freebsd", target_os = "linux", target_os = "macos"))]
+    return unix::LOCKED_BYTES.load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(target_os = "windows")]
+    return 0;
+}
+
 #[derive(Debug)]
 pub enum SegmentCreateError {
     SegmentExists,
